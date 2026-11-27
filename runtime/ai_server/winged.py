@@ -18,6 +18,7 @@ import numpy as np
 
 from ai_server import analyzer as A
 from ai_server import eyes as E
+from ai_server import form_model as FM
 from ai_server import quadruped as Q
 
 NAMES = ["body", "head", "wing1_root", "wing1_mid", "wing1_tip", "wing2_root", "wing2_mid", "wing2_tip"]
@@ -177,7 +178,13 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
     cut = Q.cut_out(image_path, grow=True)       # 크게 솟은 날개는 사람 탐지 상자 밖일 때가 많다
     if "error" in cut:
         return {"success": False, "bbox": None, "joints": [], "message": cut["error"]}
-    joints, found = find_joints(cut["original"], cut["mask"] > 127, facing)
+    # 스위치(FORM_MODEL_WINGED)를 켜 두었으면 관절 모델 먼저, 안 되면 지금 규칙 (form_model.py)
+    picked = FM.find("winged", cut["mask"] > 127)
+    if picked:
+        joints, scores, model = picked
+        found = True
+    else:
+        (joints, found), scores, model = find_joints(cut["original"], cut["mask"] > 127, facing), {}, None
     saved = False
     if mask_path is not None:
         Path(mask_path).parent.mkdir(parents=True, exist_ok=True)
@@ -188,12 +195,13 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
         "form": "winged",
         "joints_found": found,
         "bbox": cut["big_box"],
-        "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": None} for n in NAMES],
+        "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": scores.get(n)} for n in NAMES],
+        "pose_source": FM.source(model),
         "confidence": round(box["score"] if found else min(box["score"], 0.2), 3),
         "mask": {"width": cut["original"].shape[1], "height": cut["original"].shape[0],
                  "saved": saved, "covers": "full_image"},
         "message": "Analysis complete" if found else "JOINTS_NOT_FOUND: head and body regions not found, template skeleton",
-        "model_version": A.MODEL_VERSION,
+        "model_version": model or A.MODEL_VERSION,
         "pipeline_version": A.PIPELINE_VERSION,
         "coordinate_space": A.COORDINATE_SPACE,
         "processing_time_ms": round((time.perf_counter() - started) * 1000),
