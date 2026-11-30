@@ -558,7 +558,16 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
         return {"success": False, "bbox": None, "joints": [], "message": cut["error"]}
     original, box, big_box, mask = cut["original"], cut["box"], cut["big_box"], cut["mask"]
 
-    joints, found = find_joints(mask > 127, facing)
+    # 스위치(FORM_MODEL_QUADRUPED)를 켜 두었으면 관절 모델 먼저, 안 되면 지금 규칙 (form_model.py).
+    # 어른이 머리 쪽을 고쳐 준 요청(facing)은 규칙으로 간다: 모델은 머리 쪽을 스스로 정하고 지정을 받지 못한다
+    from ai_server import form_model as FM   # 여기서 읽는다: form_model → forms 만 읽어 돌려 읽기는 없지만 chain · winged 가 이 파일을 먼저 읽는다
+
+    picked = FM.find("quadruped", mask > 127) if facing not in ("left", "right") else None
+    if picked:
+        joints, scores, model = picked
+        found = True
+    else:
+        (joints, found), scores, model = find_joints(mask > 127, facing), {}, None
     saved = False
     if mask_path is not None:
         Path(mask_path).parent.mkdir(parents=True, exist_ok=True)
@@ -568,12 +577,13 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
         "form": "quadruped",
         "joints_found": found,
         "bbox": big_box,
-        "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": None} for n in ORDER],
+        "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": scores.get(n)} for n in ORDER],
+        "pose_source": FM.source(model),
         # 사람 모델 점수가 아니다 — 다리를 찾았으면 상자 점수, 못 찾았으면 낮게(화면이 어른 확인을 권한다)
         "confidence": round(box["score"] if found else min(box["score"], 0.2), 3),
         "mask": {"width": original.shape[1], "height": original.shape[0], "saved": saved, "covers": "full_image"},
         "message": "Analysis complete" if found else "JOINTS_NOT_FOUND: legs not found, template skeleton",
-        "model_version": A.MODEL_VERSION,
+        "model_version": model or A.MODEL_VERSION,
         "pipeline_version": A.PIPELINE_VERSION,
         "coordinate_space": A.COORDINATE_SPACE,
         "processing_time_ms": round((time.perf_counter() - started) * 1000),
