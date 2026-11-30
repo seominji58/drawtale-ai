@@ -47,6 +47,8 @@ class AnalyzeResponse(BaseModel):
     form: str = "biped"
     # 관절을 실제로 찾았나. False 면 형태의 기본 뼈대를 그림 크기에 맞춰 놓은 것 — 화면이 관절 고치기로 보낸다
     joints_found: bool = True
+    # 관절을 낸 쪽: "rule"(그림 모양 규칙) 또는 "model:<이름>"(형태 관절 모델, form_model.py). 모델을 썼으면 model_version 도 그 이름
+    pose_source: str = "rule"
     mask: MaskInfo | None = None
     message: str | None = None
 

@@ -12,6 +12,9 @@ scipy==1.10.0
 scikit-image==0.19.3
 opencv-python-headless==4.10.0.84
 
+# form joint models (ai_server/form_model.py, used only when FORM_MODEL_<FORM> is set)
+onnxruntime==1.23.2
+
 # render (Meta AnimatedDrawings)
 scikit-learn==1.1.2
 shapely==1.8.5.post1

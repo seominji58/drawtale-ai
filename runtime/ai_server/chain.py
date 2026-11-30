@@ -16,6 +16,7 @@ import numpy as np
 
 from ai_server import analyzer as A, forms
 from ai_server import eyes as E
+from ai_server import form_model as FM
 from ai_server import quadruped as Q
 
 # 몸 가운데 선이 그림 긴 변의 이만큼도 안 되면 못 찾은 것 (점 하나 · 동그라미)
@@ -140,7 +141,13 @@ def analyze(image_path: str, mask_path: str | None, form: str, facing: str | Non
     if "error" in cut:
         return {"success": False, "bbox": None, "joints": [], "message": cut["error"]}
     names = [j["name"] for j in forms.get(form)["joints"]]
-    joints, found = find_joints(cut["mask"] > 127, cut["original"], names, form == "finned", facing)
+    # 스위치(FORM_MODEL_FINNED · FORM_MODEL_CHAIN)를 켜 두었으면 관절 모델 먼저, 안 되면 지금 규칙 (form_model.py)
+    picked = FM.find(form, cut["mask"] > 127)
+    if picked:
+        joints, scores, model = picked
+        found = True
+    else:
+        (joints, found), scores, model = find_joints(cut["mask"] > 127, cut["original"], names, form == "finned", facing), {}, None
     saved = False
     if mask_path is not None:
         Path(mask_path).parent.mkdir(parents=True, exist_ok=True)
@@ -151,12 +158,13 @@ def analyze(image_path: str, mask_path: str | None, form: str, facing: str | Non
         "form": form,
         "joints_found": found,
         "bbox": cut["big_box"],
-        "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": None} for n in names],
+        "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": scores.get(n)} for n in names],
+        "pose_source": FM.source(model),
         "confidence": round(box["score"] if found else min(box["score"], 0.2), 3),
         "mask": {"width": cut["original"].shape[1], "height": cut["original"].shape[0],
                  "saved": saved, "covers": "full_image"},
         "message": "Analysis complete" if found else "JOINTS_NOT_FOUND: body line not found, template skeleton",
-        "model_version": A.MODEL_VERSION,
+        "model_version": model or A.MODEL_VERSION,
         "pipeline_version": A.PIPELINE_VERSION,
         "coordinate_space": A.COORDINATE_SPACE,
         "processing_time_ms": round((time.perf_counter() - started) * 1000),
