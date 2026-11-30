@@ -12,6 +12,10 @@
               좌우 뒤집기 평균은 ONNX 안에서 한다(서버는 좌표만 받는다)
   이름 맞춤   모델 관절이 서비스 관절과 다른 형태는 ADAPT 에서 되돌린다. 날개형은 모델 5개(날개 하나) → 서비스 8개
   기준 점수   FORM_MODEL_MIN_SCORE (기본 0.3). 관절 점수의 평균이 이보다 낮으면 규칙으로
+  세우기     환경 변수 FORM_UPRIGHT_<형태> (예: FORM_UPRIGHT_QUADRUPED=quadruped_upright_v1). 비우면 세우지 않는다 (2026-11-30)
+              관절 모델은 세운 그림으로 배워, 누운 그림(종이를 돌려 찍은 사진)에서 크게 틀린다. 방향 모델 <이름>.onnx 가
+              같은 입력에서 probs float32 [1, 4] (세운 것에서 반시계로 90도 × k 돌아가 있을 확률)를 낸다.
+              가장 높은 확률이 FORM_UPRIGHT_MIN(기본 0.9) 이상이고 k 가 0 이 아닐 때만 입력을 세워 관절 모델에 넣고 좌표를 되돌린다
 
 쓰는 곳: winged.analyze · chain.analyze 가 몸 마스크를 만든 뒤 find(form, mask) 를 먼저 부른다. None 이면 규칙.
 분석 응답의 pose_source 는 "model:<이름>" 또는 "rule", model_version 은 모델을 썼을 때 그 이름.
@@ -41,6 +45,15 @@ def switch(form: str) -> str | None:
 
 def min_score() -> float:
     return float(os.environ.get("FORM_MODEL_MIN_SCORE") or 0.3)
+
+
+def upright_switch(form: str) -> str | None:
+    """이 형태에 켜 둔 방향 모델 이름. 꺼 두었으면 None"""
+    return (os.environ.get(f"FORM_UPRIGHT_{form.upper()}") or "").strip() or None
+
+
+def upright_min() -> float:
+    return float(os.environ.get("FORM_UPRIGHT_MIN") or 0.9)
 
 
 def source(name: str | None) -> str:
@@ -81,6 +94,39 @@ def runner(name: str) -> Runner:
     return Runner(name)
 
 
+@lru_cache(maxsize=8)
+def upright_session(name: str):  # noqa: ANN201
+    import onnxruntime as ort
+
+    return ort.InferenceSession(str(MODEL_DIR / f"{name}.onnx"), providers=["CPUExecutionProvider"])
+
+
+def turned(form: str, x: np.ndarray) -> int:
+    """입력이 세운 것에서 반시계로 90도 × k 돌아가 있다고 방향 모델이 확신하면 k, 아니면 0 (꺼 두었거나 오류여도 0)"""
+    name = upright_switch(form)
+    if name is None:
+        return 0
+    try:
+        probs = upright_session(name).run(["probs"], {"input": x})[0][0]
+    except Exception as e:  # noqa: BLE001  방향 모델 문제로 분석이 멈추면 안 된다
+        log.warning("upright model %s failed, not turning: %s", name, e)
+        return 0
+    k = int(np.argmax(probs))
+    if k and float(probs[k]) >= upright_min():
+        log.info("upright model %s: turned %d deg (p=%.2f)", name, k * 90, float(probs[k]))
+        return k
+    return 0
+
+
+def unturn(pts: np.ndarray, k: int, size: int) -> np.ndarray:
+    """np.rot90(입력, -k) 로 세운 칸에서 나온 좌표(0 ~ 1, 칸 번호 / size) → 세우기 전 칸의 좌표.
+    반시계 90도 한 번에 칸 (x, y) 가 (y, size - 1 - x) 로 간다"""
+    out = np.asarray(pts, float)
+    for _ in range(k % 4):
+        out = np.c_[out[:, 1], (size - 1) / size - out[:, 0]]
+    return out
+
+
 def to_input(mask: np.ndarray, size: int, pad: float) -> tuple[np.ndarray, np.ndarray]:
     """마스크(원래 크기, bool) → (모델 입력 [1, 1, size, size], 입력 칸 좌표를 그림 좌표로 되돌리는 2x3 행렬).
     학습 때와 같은 식: 마스크를 감싼 정사각형(긴 변 × pad)을 size x size 로"""
@@ -101,7 +147,9 @@ def find(form: str, mask: np.ndarray) -> tuple[dict[str, tuple[float, float]], d
     try:
         r = runner(name)
         x, back = to_input(mask, r.size, r.pad)
-        pts, scores = r.run(x)
+        k = turned(form, x)
+        pts, scores = r.run(np.ascontiguousarray(np.rot90(x, -k, axes=(2, 3))) if k else x)
+        pts = unturn(pts, k, r.size)
     except Exception as e:  # noqa: BLE001  모델 쪽 문제로 분석이 멈추면 안 된다
         log.warning("form model %s failed, falling back to rule: %s", name, e)
         return None
