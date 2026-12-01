@@ -99,7 +99,25 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
     cut = Q.cut_out(image_path, grow=True)
     if "error" in cut:
         return {"success": False, "bbox": None, "joints": [], "message": cut["error"]}
-    joints, found = find_joints(cut["mask"] > 127)
+    # 스위치(FORM_MODEL_RADIAL)를 켜 두었으면 관절 모델 먼저, 안 되면 지금 규칙 (form_model.py).
+    # FORM_MODEL_RADIAL_TRACE 까지 켜면 다리 끝만 모델에서 받고 뿌리 · 가운데는 뼈대를 따라가 놓는다 (radial_trace.py)
+    import os
+
+    from ai_server import form_model as FM
+    mask = cut["mask"] > 127
+    picked = FM.find("radial", mask)
+    if picked:
+        joints, scores, model = picked
+        found = True
+        if (os.environ.get("FORM_MODEL_RADIAL_TRACE") or "").strip():
+            from ai_server import radial_trace
+            bx, by = joints["body"]
+            far = 0.08 * max(mask.shape)
+            tips = [joints[n] for n in NAMES if n.endswith("_tip") and ((joints[n][0] - bx) ** 2 + (joints[n][1] - by) ** 2) ** 0.5 > far]
+            joints = {n: (float(x), float(y)) for n, (x, y) in zip(NAMES, radial_trace.trace(mask, tips))}
+            scores, model = {}, model + "+trace"
+    else:
+        (joints, found), scores, model = find_joints(mask), {}, None
     saved = False
     if mask_path is not None:
         Path(mask_path).parent.mkdir(parents=True, exist_ok=True)
@@ -110,12 +128,13 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
         "form": "radial",
         "joints_found": found,
         "bbox": cut["big_box"],
-        "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": None} for n in NAMES],
+        "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": scores.get(n)} for n in NAMES],
+        "pose_source": FM.source(model),
         "confidence": round(box["score"] if found else min(box["score"], 0.2), 3),
         "mask": {"width": cut["original"].shape[1], "height": cut["original"].shape[0],
                  "saved": saved, "covers": "full_image"},
         "message": "Analysis complete" if found else "JOINTS_NOT_FOUND: legs not found, template skeleton",
-        "model_version": A.MODEL_VERSION,
+        "model_version": model or A.MODEL_VERSION,
         "pipeline_version": A.PIPELINE_VERSION,
         "coordinate_space": A.COORDINATE_SPACE,
         "processing_time_ms": round((time.perf_counter() - started) * 1000),
