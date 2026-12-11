@@ -19,3 +19,6 @@ Pillow==10.1.0
 PyOpenGL==3.1.6
 PyYAML==6.0.1
 tqdm==4.66.3
+
+# analyze: 손그림 포즈 모델 rtmpose-m_drawing15_pre (POSE_PROVIDER=a2 일 때만 불러온다, ai_server/a2_pose.py)
+onnxruntime==1.19.2

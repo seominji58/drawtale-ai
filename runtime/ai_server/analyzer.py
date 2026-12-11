@@ -100,17 +100,8 @@ def check_torchserve() -> bool:
         return False
 
 
-def detect_character(img: np.ndarray) -> dict:
-    """
-    Meta Animated Drawings detector를 호출해서
-    가장 높은 score의 character bbox를 반환한다.
-
-    점수가 너무 낮으면 LOW_CONFIDENCE, 떨어진 자리에 다른 사람이 또 있으면
-    MULTIPLE_CHARACTERS 로 멈춘다. 둘 다 아이에게 다른 그림을 부탁하는 경우다.
-
-    bbox 좌표는 현재 분석 이미지
-    (최대 1000px로 resize된 이미지) 기준이다.
-    """
+def request_detections(img: np.ndarray) -> list:
+    """Meta detector 호출 → [{"bbox": [l, t, r, b], "score": ...}] 를 점수 높은 순으로 (TorchServe 핸들러가 0.5 미만은 버린다)."""
 
     img_bytes = cv2.imencode(".png", img)[1].tobytes()
 
@@ -145,6 +136,23 @@ def detect_character(img: np.ndarray) -> dict:
         key=lambda x: x["score"],
         reverse=True
     )
+
+    return detection_results
+
+
+def detect_character(img: np.ndarray) -> dict:
+    """
+    Meta Animated Drawings detector를 호출해서
+    가장 높은 score의 character bbox를 반환한다.
+
+    점수가 너무 낮으면 LOW_CONFIDENCE, 떨어진 자리에 다른 사람이 또 있으면
+    MULTIPLE_CHARACTERS 로 멈춘다. 둘 다 아이에게 다른 그림을 부탁하는 경우다.
+
+    bbox 좌표는 현재 분석 이미지
+    (최대 1000px로 resize된 이미지) 기준이다.
+    """
+
+    detection_results = request_detections(img)
 
     best = detection_results[0]
 
@@ -941,6 +949,55 @@ def flatten_transparency(path: Path) -> None:
     path.write_bytes(cv2.imencode(".png", flat)[1].tobytes())
 
 
+# ── A2 포즈 모델일 때: 검출 상자마다 관절 점수를 보고 사람 상자를 고른다 ──
+# Meta 검출기는 나무 · 집 · 건물도 0.9 이상으로 잡는다. 점수 1등 상자가 사람이 아닌 경우가 많고
+# (KIDO 아이 그림 354장 중 통과한 그림의 약 25%), 사람 옆 나무 때문에 한 명 그림이 MULTIPLE 로 걸린다 (32%).
+# A2 관절 점수는 사람 상자에서 높고(98%가 0.5 이상) 나무 · 집 상자에서 낮아서 이걸로 고른다.
+A2_JOINT_MEAN_MIN = float(os.getenv("A2_JOINT_MEAN_MIN", "0.35"))   # 고른 상자의 관절 점수 평균이 이보다 낮으면 LOW_CONFIDENCE
+A2_MULTIPLE_MIN = float(os.getenv("A2_MULTIPLE_MIN", "0.6"))        # 이 점수 이상인 상자가 따로 떨어져 둘 이상이면 MULTIPLE
+
+
+def mean_joint_score(joints: list) -> float:
+    scores = [joint["score"] for joint in joints if joint["score"] is not None]
+    return sum(scores) / len(scores) if scores else 0.0
+
+
+def select_character_a2(img: np.ndarray) -> tuple:
+    """검출 상자 후보마다 A2 포즈 → 관절 점수 평균이 가장 높은 상자를 캐릭터로. (bbox, joints, 검출 점수) 반환."""
+    from ai_server.a2_pose import estimate_pose_a2
+
+    candidates = []
+    for det in request_detections(img):
+        left, top, right, bottom = [round(value) for value in det["bbox"]]
+        left, top = max(0, left), max(0, top)
+        right, bottom = min(img.shape[1], right), min(img.shape[0], bottom)
+        if right <= left or bottom <= top:
+            continue
+        bbox = {"left": left, "top": top, "right": right, "bottom": bottom}
+        joints = estimate_pose_a2(img[top:bottom, left:right], bbox)
+        candidates.append((mean_joint_score(joints), det, bbox, joints))
+
+    if not candidates:
+        raise RuntimeError("INVALID_BBOX: Character bounding box is invalid")
+
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    best_mean, best_det, bbox, joints = candidates[0]
+
+    if best_det["score"] < LOW_CONFIDENCE_SCORE:
+        raise RuntimeError(f"LOW_CONFIDENCE: Best detection score {best_det['score']:.2f}")
+    if best_mean < A2_JOINT_MEAN_MIN:
+        raise RuntimeError(f"LOW_CONFIDENCE: Mean joint score {best_mean:.2f}")
+
+    if best_mean >= A2_MULTIPLE_MIN:
+        for mean, det, _, _ in candidates[1:]:
+            if mean < A2_MULTIPLE_MIN:
+                break
+            if overlap_ratio(best_det["bbox"], det["bbox"]) < SAME_CHARACTER_OVERLAP:
+                raise RuntimeError(f"MULTIPLE_CHARACTERS: Another character joint score {mean:.2f}")
+
+    return bbox, joints, float(best_det["score"])
+
+
 def analyze_image(image_path: str, mask_path: str | None = None, form: str = "biped",
                   facing: str | None = None) -> dict:
     """그림을 분석해 bbox, 관절 15개, 마스크 정보를 반환한다.
@@ -1019,9 +1076,22 @@ def analyze_image(image_path: str, mask_path: str | None = None, form: str = "bi
             )
         )
 
-    # 1. 캐릭터 검출
-    bbox = detect_character(img)
-    confidence = round(bbox["score"], 3)
+    # A2 포즈 모델: 검출 상자마다 관절 점수를 보고 사람 상자를 고른다 (select_character_a2)
+    if os.getenv("POSE_PROVIDER", "meta").strip().lower() == "a2":
+        try:
+            bbox, joints, det_score = select_character_a2(img)
+        except RuntimeError as error:
+            if str(error).startswith(("LOW_CONFIDENCE", "MULTIPLE_CHARACTERS", "INVALID_BBOX")):
+                return {"success": False, "bbox": None, "joints": [], "message": str(error)}
+            raise
+        confidence = round(det_score, 3)
+        left, top, right, bottom = bbox["left"], bbox["top"], bbox["right"], bbox["bottom"]
+    use_a2 = os.getenv("POSE_PROVIDER", "meta").strip().lower() == "a2"
+
+    # 1. 캐릭터 검출 (Meta 포즈 모델일 때만. A2는 위에서 상자 · 관절까지 끝남)
+    if not use_a2:
+        bbox = detect_character(img)
+        confidence = round(bbox["score"], 3)
 
     # 이미지 범위를 벗어나는 bbox 방지
     left = max(0, bbox["left"])
@@ -1050,15 +1120,16 @@ def analyze_image(image_path: str, mask_path: str | None = None, form: str = "bi
         left:right
     ]
 
-    # 3. Pose Estimator
-    joints = estimate_pose(
-        cropped,
-        bbox
-    )
+    # 3. Pose Estimator (A2는 select_character_a2 에서 이미 구함)
+    if not use_a2:
+        joints = estimate_pose(
+            cropped,
+            bbox
+        )
 
     scores = [joint["score"] for joint in joints if joint["score"] is not None]
 
-    if scores and sum(scores) / len(scores) < LOW_CONFIDENCE_JOINT_MEAN:
+    if not use_a2 and scores and sum(scores) / len(scores) < LOW_CONFIDENCE_JOINT_MEAN:
         return {
             "success": False,
             "bbox": None,
