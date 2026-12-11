@@ -179,7 +179,9 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
     if "error" in cut:
         return {"success": False, "bbox": None, "joints": [], "message": cut["error"]}
     # 스위치(FORM_MODEL_WINGED)를 켜 두었으면 관절 모델 먼저, 안 되면 지금 규칙 (form_model.py)
-    picked = FM.find("winged", cut["mask"] > 127)
+    # 어른이 머리 쪽을 고쳐 준 요청(facing)은 규칙으로 간다: 모델은 지정을 받지 못한다 (FORM_FIX facing, 4족과 같게)
+    from ai_server import form_fix as FX
+    picked = None if (facing in ("left", "right") and FX.on("facing")) else FM.find("winged", cut["mask"] > 127)
     if picked:
         joints, scores, model = picked
         found = True

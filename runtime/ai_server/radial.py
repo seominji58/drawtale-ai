@@ -124,7 +124,13 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
                 ys, xs = np.nonzero(mask)
                 tol = 0.07 * max(xs.max() - xs.min(), ys.max() - ys.min(), 1)
                 tips = radial_trace.merge_tips(tips, tips_of(find_joints(mask)[0]), tol)
+                model_body = joints["body"]
                 joints = {n: (float(x), float(y)) for n, (x, y) in zip(NAMES, radial_trace.trace(mask, tips, once=True))}
+                from ai_server import form_fix as FX
+                if FX.on("bodymodel"):
+                    # 몸통은 모델 자리로 (가장 두꺼운 곳보다 모델이 낫다: 안 보는 세트 97 대 74%). 안 쓰는 다리도 같이 옮긴다
+                    old = joints["body"]
+                    joints = {n: ((float(model_body[0]), float(model_body[1])) if p == old else p) for n, p in joints.items()}
                 scores, model = {}, model + "+merge"
             else:
                 joints = {n: (float(x), float(y)) for n, (x, y) in zip(NAMES, radial_trace.trace(mask, tips))}

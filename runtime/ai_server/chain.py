@@ -145,6 +145,11 @@ def analyze(image_path: str, mask_path: str | None, form: str, facing: str | Non
     picked = FM.find(form, cut["mask"] > 127)
     if picked:
         joints, scores, model = picked
+        # 머리 쪽을 규칙으로 바로잡기 (form_fix.py, FORM_FIX): 원본 그림의 눈 · 어른이 정해 준 쪽
+        from ai_server import form_fix as FX
+        joints, scores, did = FX.line(joints, scores, cut["mask"] > 127, cut["original"], names, facing)
+        if did:
+            model = model + "+" + "+".join(did)
         found = True
     else:
         (joints, found), scores, model = find_joints(cut["mask"] > 127, cut["original"], names, form == "finned", facing), {}, None
