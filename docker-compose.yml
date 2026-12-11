@@ -19,6 +19,8 @@ services:
       dockerfile: runtime/Dockerfile
     environment:
       TORCHSERVE_URL: http://torchserve:8080
+      # 사람 그림 포즈 모델: a2 = 손그림 모델로 사람 상자 고르기, 지우면 Meta (analyzer.select_character_a2)
+      POSE_PROVIDER: a2
     ports:
       - "127.0.0.1:8001:8001"
     depends_on:
