@@ -109,13 +109,26 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
     if picked:
         joints, scores, model = picked
         found = True
-        if (os.environ.get("FORM_MODEL_RADIAL_TRACE") or "").strip():
+        how = (os.environ.get("FORM_MODEL_RADIAL_TRACE") or "").strip()
+        if how:
             from ai_server import radial_trace
             bx, by = joints["body"]
             far = 0.08 * max(mask.shape)
-            tips = [joints[n] for n in NAMES if n.endswith("_tip") and ((joints[n][0] - bx) ** 2 + (joints[n][1] - by) ** 2) ** 0.5 > far]
-            joints = {n: (float(x), float(y)) for n, (x, y) in zip(NAMES, radial_trace.trace(mask, tips))}
-            scores, model = {}, model + "+trace"
+
+            def tips_of(J: dict) -> list:
+                return [J[n] for n in NAMES if n.endswith("_tip") and ((J[n][0] - bx) ** 2 + (J[n][1] - by) ** 2) ** 0.5 > far]
+
+            tips = tips_of(joints)
+            if how == "merge":
+                # 찾은 다리만큼만 (2026-12-11): 겹친 끝은 하나로, 모델이 놓친 다리는 규칙의 끝으로 채운 뒤 뼈대를 따라 놓는다
+                ys, xs = np.nonzero(mask)
+                tol = 0.07 * max(xs.max() - xs.min(), ys.max() - ys.min(), 1)
+                tips = radial_trace.merge_tips(tips, tips_of(find_joints(mask)[0]), tol)
+                joints = {n: (float(x), float(y)) for n, (x, y) in zip(NAMES, radial_trace.trace(mask, tips, once=True))}
+                scores, model = {}, model + "+merge"
+            else:
+                joints = {n: (float(x), float(y)) for n, (x, y) in zip(NAMES, radial_trace.trace(mask, tips))}
+                scores, model = {}, model + "+trace"
     else:
         (joints, found), scores, model = find_joints(mask), {}, None
     saved = False
