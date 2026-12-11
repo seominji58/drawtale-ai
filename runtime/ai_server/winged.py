@@ -197,7 +197,7 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
         "bbox": cut["big_box"],
         "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": scores.get(n)} for n in NAMES],
         "pose_source": FM.source(model),
-        "confidence": round(box["score"] if found else min(box["score"], 0.2), 3),
+        "confidence": FM.confidence(box["score"], found, scores, model),
         "mask": {"width": cut["original"].shape[1], "height": cut["original"].shape[0],
                  "saved": saved, "covers": "full_image"},
         "message": "Analysis complete" if found else "JOINTS_NOT_FOUND: head and body regions not found, template skeleton",

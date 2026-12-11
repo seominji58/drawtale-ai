@@ -580,7 +580,7 @@ def analyze(image_path: str, mask_path: str | None, facing: str | None = None) -
         "joints": [{"name": n, "x": round(joints[n][0]), "y": round(joints[n][1]), "score": scores.get(n)} for n in ORDER],
         "pose_source": FM.source(model),
         # 사람 모델 점수가 아니다 — 다리를 찾았으면 상자 점수, 못 찾았으면 낮게(화면이 어른 확인을 권한다)
-        "confidence": round(box["score"] if found else min(box["score"], 0.2), 3),
+        "confidence": FM.confidence(box["score"], found, scores, model),
         "mask": {"width": original.shape[1], "height": original.shape[0], "saved": saved, "covers": "full_image"},
         "message": "Analysis complete" if found else "JOINTS_NOT_FOUND: legs not found, template skeleton",
         "model_version": model or A.MODEL_VERSION,

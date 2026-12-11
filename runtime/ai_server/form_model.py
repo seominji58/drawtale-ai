@@ -60,6 +60,18 @@ def source(name: str | None) -> str:
     return f"model:{name}" if name else RULE
 
 
+def confidence(box_score: float, found: bool, scores: dict, name: str | None) -> float:
+    """분석 응답의 confidence. 규칙으로 찾았을 때는 전과 같다: 그림 상자 점수, 관절을 못 찾았으면 0.2 까지.
+    관절 모델이 답했을 때는 상자 점수와 모델 점수 평균 가운데 큰 쪽 (2026-12-11).
+    상자는 사람 그림 탐지기가 찾는데, 뱀처럼 사람과 다르게 생긴 그림은 상자를 못 찾아 0.0 이 된다(사슬형 34장 가운데 19장).
+    그러면 모델이 관절을 잘 찾았어도 화면이 「어른에게 도움 받기」를 권한다. 다른 형태의 값은 낮아지지 않는다"""
+    if name and scores:
+        vals = [float(s) for s in scores.values() if s is not None]
+        if vals:
+            return round(max(float(box_score), sum(vals) / len(vals)), 3)
+    return round(box_score if found else min(box_score, 0.2), 3)
+
+
 # ── 모델 관절 → 서비스 관절 ─────────────────────────────────────────────
 
 def _winged(j: dict) -> dict:

@@ -88,6 +88,11 @@ def main() -> None:
         ("지느러미형: 관절 이름 그대로 5개", list(f[0]) == FIN5),
         ("좌표를 그림 크기로 되돌림", abs(f[0]["head"][1] - 599.5) < 1.5 and abs(f[0]["head"][0] - (499.5 - 250 + 0.2 * 500)) < 2 and abs(f[0]["tail"][0] - (499.5 - 250 + 0.8 * 500)) < 2),
         ("관절마다 점수가 붙음", set(w[1]) == set(w[0]) and abs(w[1]["wing2_tip"] - 0.9) < 1e-6),
+        # confidence (2026-12-11): 모델이 답하면 상자 점수와 모델 점수 평균 가운데 큰 쪽, 규칙이면 전과 같다
+        ("confidence: 상자를 못 찾아도(0.0) 모델이 답하면 모델 점수", FM.confidence(0.0, True, {"a": 0.8, "b": 0.6}, "chain_v1") == 0.7),
+        ("confidence: 상자 점수가 더 높으면 그대로", FM.confidence(0.95, True, {"a": 0.5}, "winged_v1") == 0.95),
+        ("confidence: 규칙으로 찾으면 상자 점수", FM.confidence(0.9, True, {}, None) == 0.9),
+        ("confidence: 규칙이 못 찾으면 0.2 까지", FM.confidence(0.9, False, {}, None) == 0.2 and FM.confidence(0.0, True, {}, None) == 0.0),
     ]
     for title, ok in checks:
         print(f"  {'통과' if ok else '실패'}  {title}")
