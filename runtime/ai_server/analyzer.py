@@ -955,6 +955,9 @@ def flatten_transparency(path: Path) -> None:
 # A2 관절 점수는 사람 상자에서 높고(98%가 0.5 이상) 나무 · 집 상자에서 낮아서 이걸로 고른다.
 A2_JOINT_MEAN_MIN = float(os.getenv("A2_JOINT_MEAN_MIN", "0.35"))   # 고른 상자의 관절 점수 평균이 이보다 낮으면 LOW_CONFIDENCE
 A2_MULTIPLE_MIN = float(os.getenv("A2_MULTIPLE_MIN", "0.6"))        # 이 점수 이상인 상자가 따로 떨어져 둘 이상이면 MULTIPLE
+# 검출 상자는 그림에 딱 붙거나 팔 끝을 자르는 경우가 많다 (KIDO 한 명 그림 26%에서 정답 관절이 상자 밖).
+# 고른 상자를 긴 변의 10%만큼 넓혀 포즈 · 마스크를 다시 구한다 → 잘린 그림 26% → 9%, PCK@0.05 0.786 → 0.809.
+A2_BOX_PAD = float(os.getenv("A2_BOX_PAD", "0.1"))
 
 
 def mean_joint_score(joints: list) -> float:
@@ -982,6 +985,18 @@ def select_character_a2(img: np.ndarray) -> tuple:
 
     candidates.sort(key=lambda c: c[0], reverse=True)
     best_mean, best_det, bbox, joints = candidates[0]
+
+    # 고른 상자를 넓혀서 팔 · 다리 끝이 잘리지 않게 한 뒤 관절을 다시 구한다
+    if A2_BOX_PAD > 0:
+        pad = A2_BOX_PAD * max(bbox["right"] - bbox["left"], bbox["bottom"] - bbox["top"])
+        bbox = {
+            "left": max(0, round(bbox["left"] - pad)),
+            "top": max(0, round(bbox["top"] - pad)),
+            "right": min(img.shape[1], round(bbox["right"] + pad)),
+            "bottom": min(img.shape[0], round(bbox["bottom"] + pad)),
+        }
+        joints = estimate_pose_a2(img[bbox["top"]:bbox["bottom"], bbox["left"]:bbox["right"]], bbox)
+        best_mean = mean_joint_score(joints)
 
     if best_det["score"] < LOW_CONFIDENCE_SCORE:
         raise RuntimeError(f"LOW_CONFIDENCE: Best detection score {best_det['score']:.2f}")
